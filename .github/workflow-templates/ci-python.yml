@@ -1,0 +1,89 @@
+
+name: Python CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python-validation:
+    name: Python validation
+    runs-on: ubuntu-latest
+
+    env:
+      PYTHON_PROJECT_PATH: .
+      PYTHON_DEFAULT_VERSION: "3.14.11"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Detect Python version
+        id: python-version
+        shell: bash
+        run: |
+          PROJECT_DIR="${PYTHON_PROJECT_PATH}"
+
+          if [ ! -d "$PROJECT_DIR" ]; then
+            echo "Project directory not found: $PROJECT_DIR"
+            exit 1
+          fi
+
+          if [ -f "$PROJECT_DIR/.python-version" ]; then
+            VERSION=$(tr -d '[:space:]' < "$PROJECT_DIR/.python-version")
+          else
+            VERSION="${PYTHON_DEFAULT_VERSION}"
+          fi
+
+          echo "Detected Python version: $VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ steps.python-version.outputs.version }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          cd "$PYTHON_PROJECT_PATH"
+
+          if [ -f uv.lock ] && [ -f pyproject.toml ]; then
+            uv sync --locked
+
+          elif [ -f requirements.txt ]; then
+            uv pip install --system -r requirements.txt
+
+          else
+            echo "No supported dependency configuration found."
+            echo "Expected pyproject.toml + uv.lock or requirements.txt."
+            exit 1
+          fi
+
+      - name: Validate Python syntax
+        shell: bash
+        run: |
+          cd "$PYTHON_PROJECT_PATH"
+          python -m compileall -q .
+
+      - name: Run tests
+        shell: bash
+        run: |
+          cd "$PYTHON_PROJECT_PATH"
+
+          if [ -d tests ] || [ -d test ]; then
+            if [ -f uv.lock ]; then
+              uv run --locked --with pytest pytest
+            else
+              uv run --with pytest pytest
+            fi
+          else
+            echo "No tests directory found. Skipping tests."
+          fi
