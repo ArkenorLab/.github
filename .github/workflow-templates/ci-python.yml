@@ -10,12 +10,62 @@ permissions:
   contents: read
 
 jobs:
-  python-validation:
-    name: Python validation
+
+  discover:
+    name: Discover Python components
     runs-on: ubuntu-latest
 
+    outputs:
+      matrix: ${{ steps.detect.outputs.matrix }}
+
     env:
-      PYTHON_PROJECT_PATH: .
+      COMPONENT_PATHS: ". backend frontend"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Detect components
+        id: detect
+        shell: bash
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import os
+          from pathlib import Path
+
+          paths = os.environ["COMPONENT_PATHS"].split()
+          components = []
+
+          for path in paths:
+              directory = Path(path)
+
+              if (directory / "pyproject.toml").is_file():
+                  if not (directory / "uv.lock").is_file():
+                      raise SystemExit(
+                          f"Missing uv.lock in {path}"
+                      )
+
+                  components.append({"path": path})
+
+          if not components:
+              raise SystemExit(
+                  "No Python components with pyproject.toml and uv.lock found."
+              )
+
+          print("matrix=" + json.dumps({"include": components}))
+          PY
+
+  validate:
+    name: Validate ${{ matrix.component.path }}
+    needs: discover
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.discover.outputs.matrix) }}
+
+    env:
       PYTHON_DEFAULT_VERSION: "3.14.11"
 
     steps:
@@ -24,23 +74,17 @@ jobs:
 
       - name: Detect Python version
         id: python-version
+        working-directory: ${{ matrix.component.path }}
         shell: bash
         run: |
-          PROJECT_DIR="${PYTHON_PROJECT_PATH}"
-
-          if [ ! -d "$PROJECT_DIR" ]; then
-            echo "Project directory not found: $PROJECT_DIR"
-            exit 1
-          fi
-
-          if [ -f "$PROJECT_DIR/.python-version" ]; then
-            VERSION=$(tr -d '[:space:]' < "$PROJECT_DIR/.python-version")
+          if [ -f .python-version ]; then
+            VERSION=$(tr -d '[:space:]' < .python-version)
           else
             VERSION="${PYTHON_DEFAULT_VERSION}"
           fi
 
-          echo "Detected Python version: $VERSION"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Using Python ${VERSION}"
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -51,39 +95,21 @@ jobs:
         uses: astral-sh/setup-uv@v6
 
       - name: Install dependencies
-        shell: bash
-        run: |
-          cd "$PYTHON_PROJECT_PATH"
-
-          if [ -f uv.lock ] && [ -f pyproject.toml ]; then
-            uv sync --locked
-
-          elif [ -f requirements.txt ]; then
-            uv pip install --system -r requirements.txt
-
-          else
-            echo "No supported dependency configuration found."
-            echo "Expected pyproject.toml + uv.lock or requirements.txt."
-            exit 1
-          fi
+        working-directory: ${{ matrix.component.path }}
+        run: uv sync --locked
 
       - name: Validate Python syntax
-        shell: bash
+        working-directory: ${{ matrix.component.path }}
         run: |
-          cd "$PYTHON_PROJECT_PATH"
-          python -m compileall -q .
+          uv run python -m compileall -q \
+            -x '(^|/)(\.venv|\.git)(/|$)' .
 
       - name: Run tests
+        working-directory: ${{ matrix.component.path }}
         shell: bash
         run: |
-          cd "$PYTHON_PROJECT_PATH"
-
           if [ -d tests ] || [ -d test ]; then
-            if [ -f uv.lock ]; then
-              uv run --locked --with pytest pytest
-            else
-              uv run --with pytest pytest
-            fi
+            uv run --locked --with pytest pytest
           else
             echo "No tests directory found. Skipping tests."
           fi
