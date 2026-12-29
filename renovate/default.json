@@ -1,0 +1,13 @@
+{
+  "$schema": "https://renovatebot.com",
+  "extends": ["config:recommended"],
+  "schedule": ["before 5am on Monday"],
+  "baseBranches": ["staging"],
+  "automerge": false,
+  "packageRules": [
+    {
+      "matchManagers": ["pip_requirements", "poetry", "npm", "dockerfile"],
+      "groupName": "Actualizaciones semanales de dependencias"
+    }
+  ]
+}

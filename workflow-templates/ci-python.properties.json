@@ -1,7 +1,0 @@
-{
-  "name": "ArkenorLab - Python CI",
-  "description": "CI para proyectos Python individuales y multiparte utilizando uv y Python 3.14.11.",
-  "categories": [
-    "Python"
-  ]
-}
