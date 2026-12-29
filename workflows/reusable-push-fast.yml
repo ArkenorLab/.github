@@ -1,0 +1,64 @@
+name: Reusable Fast Push Security
+
+on:
+  workflow_call:
+    inputs:
+      runner_label:
+        required: false
+        type: string
+        default: 'ubuntu-latest' # Cambia a 'self-hosted' al llamarlo si usas tu runner
+
+jobs:
+  detect-changes:
+    name: Analizar archivos modificados
+    runs-on: ${{ inputs.runner_label }}
+    outputs:
+      run_trivy: ${{ steps.filter.outputs.infra_or_deps }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: filter
+        run: |
+          BEFORE="${{ github.event.before }}"
+          if [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || [ -z "$BEFORE" ]; then
+            CHANGED=$(git show --pretty="" --name-only ${{ github.sha }})
+          else
+            CHANGED=$(git diff --name-only "$BEFORE" "${{ github.sha }}")
+          fi
+          echo "Archivos modificados:"
+          echo "$CHANGED"
+          if echo "$CHANGED" | grep -E -q '(requirements.*\.txt|pyproject\.toml|poetry\.lock|package.*\.json|yarn\.lock|pnpm-lock\.yaml|Dockerfile.*|docker-compose.*\.ya?ml|\.ya?ml)$'; then
+            echo "infra_or_deps=true" >> $GITHUB_OUTPUT
+          else
+            echo "infra_or_deps=false" >> $GITHUB_OUTPUT
+          fi
+
+  gitleaks:
+    name: Gitleaks (Secretos)
+    runs-on: ${{ inputs.runner_label }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Escanear credenciales y llaves
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  trivy-fast:
+    name: Trivy (Dependencias y Misconfig)
+    needs: detect-changes
+    if: needs.detect-changes.outputs.run_trivy == 'true'
+    runs-on: ${{ inputs.runner_label }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Escanear vulnerabilidades y configuraciones
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          scanners: 'vuln,misconfig' # Omitimos 'secret' porque ya lo hace Gitleaks
+          format: 'table'
+          severity: 'HIGH,CRITICAL'
+          exit-code: '1'

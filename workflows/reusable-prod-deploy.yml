@@ -1,0 +1,31 @@
+name: Reusable Production Deploy Trigger
+
+on:
+  workflow_call:
+    inputs:
+      project_type:
+        required: true
+        type: string
+      runner_label:
+        required: false
+        type: string
+        default: 'ubuntu-latest'
+    secrets:
+      N8N_WEBHOOK_URL:
+        required: true
+      N8N_HMAC_SECRET:
+        required: true
+
+jobs:
+  trigger-n8n-prod:
+    name: Notificar Despliegue a n8n
+    runs-on: ${{ inputs.runner_label }}
+    steps:
+      - name: Enviar Webhook firmado con HMAC-SHA256
+        run: |
+          PAYLOAD='{"action":"deploy_prod","repo":"${{ github.event.repository.name }}","owner":"${{ github.repository_owner }}","branch":"main","sha":"${{ github.sha }}","template":"${{ inputs.project_type }}"}'
+          SIG=$(echo -n "$PAYLOAD" | openssl dgst -sha256 -hmac "${{ secrets.N8N_HMAC_SECRET }}" | sed 's/^.* //')
+          curl -f -s -X POST "${{ secrets.N8N_WEBHOOK_URL }}" \
+            -H "Content-Type: application/json" \
+            -H "X-Hub-Signature-256: sha256=$SIG" \
+            -d "$PAYLOAD"

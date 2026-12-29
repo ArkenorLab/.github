@@ -1,0 +1,73 @@
+name: Reusable Strict PR Security
+
+on:
+  workflow_call:
+    inputs:
+      project_type:
+        required: true
+        type: string # 'python-backend' | 'web-frontend' | 'worker-bot'
+      runner_label:
+        required: false
+        type: string
+        default: 'ubuntu-latest'
+
+jobs:
+  gitleaks:
+    name: Gitleaks (Secretos)
+    runs-on: ${{ inputs.runner_label }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  semgrep:
+    name: Semgrep (SAST y Reglas de Negocio)
+    runs-on: ${{ inputs.runner_label }}
+    container:
+      image: semgrep/semgrep
+    steps:
+      - name: Clonar repositorio del proyecto
+        uses: actions/checkout@v4
+        with:
+          path: project
+      - name: Clonar reglas centrales de la organización
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/.github
+          path: org-config
+      - name: Seleccionar perfiles según categoría
+        id: profile
+        run: |
+          if [ "${{ inputs.project_type }}" = "python-backend" ]; then
+            echo "flags=--config p/python --config p/flask --config p/fastapi" >> $GITHUB_OUTPUT
+          elif [ "${{ inputs.project_type }}" = "web-frontend" ]; then
+            echo "flags=--config p/javascript --config p/typescript --config p/react" >> $GITHUB_OUTPUT
+          else
+            echo "flags=--config p/python --config p/javascript" >> $GITHUB_OUTPUT
+          fi
+      - name: Ejecutar análisis estático Semgrep
+        working-directory: project
+        run: >
+          semgrep scan
+          --config p/default
+          --config p/security-audit
+          ${{ steps.profile.outputs.flags }}
+          --config ../org-config/semgrep-rules/custom-security.yml
+          --error
+
+  trivy-full:
+    name: Trivy (Auditoría Completa FS)
+    runs-on: ${{ inputs.runner_label }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          scanners: 'vuln,misconfig'
+          format: 'table'
+          severity: 'HIGH,CRITICAL'
+          exit-code: '1'

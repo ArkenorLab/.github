@@ -1,0 +1,24 @@
+rules:
+  - id: python-cors-wildcard
+    patterns:
+      - pattern-either:
+          - pattern: CORS($APP, ..., origins="*", ...)
+          - pattern: $APP.add_middleware(CORSMiddleware, ..., allow_origins=["*"], ...)
+    message: "CORS configurado con comodín '*'. Restringe los orígenes permitidos por variable de entorno."
+    languages: [python]
+    severity: ERROR
+
+  - id: js-cors-wildcard
+    patterns:
+      - pattern-either:
+          - pattern: cors({ origin: "*" })
+          - pattern: res.setHeader("Access-Control-Allow-Origin", "*")
+    message: "CORS abierto con '*'. Especifica los dominios permitidos."
+    languages: [javascript, typescript]
+    severity: ERROR
+
+  - id: python-flask-debug-true
+    pattern: $APP.run(..., debug=True, ...)
+    message: "No dejes debug=True en el código; usa variables de entorno."
+    languages: [python]
+    severity: ERROR

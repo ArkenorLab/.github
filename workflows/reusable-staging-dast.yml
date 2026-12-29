@@ -1,0 +1,84 @@
+name: Reusable Staging Build & DAST
+
+on:
+  workflow_call:
+    inputs:
+      project_type:
+        required: true
+        type: string # 'python-backend' | 'web-frontend' | 'worker-bot'
+      staging_url:
+        required: false
+        type: string
+        default: ''
+      zap_mode:
+        required: false
+        type: string
+        default: 'baseline' # 'baseline' | 'api'
+      runner_label:
+        required: false
+        type: string
+        default: 'ubuntu-latest'
+    secrets:
+      N8N_WEBHOOK_URL:
+        required: true
+      N8N_HMAC_SECRET:
+        required: true
+
+jobs:
+  build-and-scan-image:
+    name: Build Docker y Trivy Image
+    runs-on: ${{ inputs.runner_label }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Construir imagen local de prueba
+        run: docker build -t local-scan:${{ github.sha }} .
+      - name: Auditar sistema operativo y capas de la imagen
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: 'local-scan:${{ github.sha }}'
+          format: 'table'
+          severity: 'HIGH,CRITICAL'
+          exit-code: '1'
+      - name: Limpiar imagen local
+        if: always()
+        run: docker rmi local-scan:${{ github.sha }} || true
+
+  staging-dast:
+    name: Despliegue Efímero y OWASP ZAP
+    needs: build-and-scan-image
+    runs-on: ${{ inputs.runner_label }}
+    steps:
+      - name: Solicitar a n8n levantar Staging (Firma HMAC)
+        run: |
+          PAYLOAD='{"action":"start_staging","repo":"${{ github.event.repository.name }}","owner":"${{ github.repository_owner }}","branch":"staging","sha":"${{ github.sha }}","template":"${{ inputs.project_type }}"}'
+          SIG=$(echo -n "$PAYLOAD" | openssl dgst -sha256 -hmac "${{ secrets.N8N_HMAC_SECRET }}" | sed 's/^.* //')
+          curl -f -s -X POST "${{ secrets.N8N_WEBHOOK_URL }}" \
+            -H "Content-Type: application/json" \
+            -H "X-Hub-Signature-256: sha256=$SIG" \
+            -d "$PAYLOAD"
+          sleep 15
+
+      - name: OWASP ZAP Baseline (Web / Frontend)
+        if: inputs.project_type != 'worker-bot' && inputs.zap_mode == 'baseline'
+        uses: zaproxy/action-baseline@v0.12.0
+        with:
+          target: ${{ inputs.staging_url }}
+          fail_action: true
+
+      - name: OWASP ZAP API Scan (OpenAPI / Swagger)
+        if: inputs.project_type != 'worker-bot' && inputs.zap_mode == 'api'
+        uses: zaproxy/action-api-scan@v0.7.0
+        with:
+          target: ${{ inputs.staging_url }}
+          format: openapi
+          fail_action: true
+
+      - name: Solicitar a n8n apagar Staging (Liberar RAM)
+        if: always()
+        run: |
+          PAYLOAD='{"action":"stop_staging","repo":"${{ github.event.repository.name }}","owner":"${{ github.repository_owner }}","branch":"staging","sha":"${{ github.sha }}"}'
+          SIG=$(echo -n "$PAYLOAD" | openssl dgst -sha256 -hmac "${{ secrets.N8N_HMAC_SECRET }}" | sed 's/^.* //')
+          curl -s -X POST "${{ secrets.N8N_WEBHOOK_URL }}" \
+            -H "Content-Type: application/json" \
+            -H "X-Hub-Signature-256: sha256=$SIG" \
+            -d "$PAYLOAD"
